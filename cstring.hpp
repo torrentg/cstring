@@ -50,14 +50,12 @@ template<typename Char,
          typename Allocator = std::allocator<Char>>
 class basic_cstring
 {
-  private: // declarations
-
+  private: // Declarations
     using prefix_type = std::uint32_t;
     using atomic_prefix_type = std::atomic<prefix_type>;
     using pointer = typename std::allocator_traits<Allocator>::pointer;
 
-  public: // declarations
-
+  public: // Declarations
     using allocator_type = typename std::allocator_traits<Allocator>::template rebind_alloc<prefix_type>;
     using allocator_traits = std::allocator_traits<allocator_type>;
     using traits_type = Traits;
@@ -70,7 +68,7 @@ class basic_cstring
     using const_reverse_iterator = typename std::reverse_iterator<const_iterator>;
     using basic_cstring_view = std::basic_string_view<value_type, traits_type>;
 
-  public: // static members
+  public: // Static members
 
     //! Special value indicating the maximum achievable index + 1.
     static constexpr size_type npos = std::numeric_limits<size_type>::max();
@@ -80,147 +78,7 @@ class basic_cstring
         return std::numeric_limits<prefix_type>::max() - 1;
     }
 
-  private: // static members
-
-    struct empty_cstring_t { 
-        atomic_prefix_type counter{0};
-        prefix_type len{0};
-        value_type str[2] = {value_type(), value_type()};
-    };
-
-    static allocator_type m_allocator;
-    static constexpr empty_cstring_t m_empty{};
-
-  private: // members
-
-    //! String content (NUL-terminated, prefix_type alignment).
-    const_pointer m_str = nullptr;
-
-  private: // static methods
-
-    //! Sanitize a char array pointer avoiding nulls.
-    static constexpr const_pointer sanitize(const_pointer str) noexcept {
-        return ((str == nullptr || str[0] == value_type()) ? m_empty.str : str);
-    }
-
-    //! Return pointer to counter from pointer to string.
-    static constexpr atomic_prefix_type * get_ptr_to_counter(const_pointer str) noexcept
-    {
-        static_assert(sizeof(atomic_prefix_type) == sizeof(prefix_type));
-        static_assert(sizeof(value_type) <= sizeof(prefix_type));
-        assert(str != nullptr);
-
-        if (str == m_empty.str)
-            return const_cast<atomic_prefix_type *>(&m_empty.counter);
-
-        pointer ptr = const_cast<pointer>(str) - (2 * sizeof(prefix_type)) / sizeof(value_type);
-        return reinterpret_cast<atomic_prefix_type *>(ptr);
-    }
-
-    //! Return pointer to string length from pointer to string.
-    static constexpr prefix_type * get_ptr_to_length(const_pointer str) noexcept
-    {
-        static_assert(sizeof(value_type) <= sizeof(prefix_type));
-        assert(str != nullptr);
-
-        if (str == m_empty.str)
-            return const_cast<prefix_type *>(&m_empty.len);
-
-        pointer ptr = const_cast<pointer>(str) - (sizeof(prefix_type) / sizeof(value_type));
-        return reinterpret_cast<prefix_type *>(ptr);
-    }
-
-    /** 
-     * Returns the length of the prefix_type array to allocate (in prefix_type sizeof units).
-     * 
-     * @details Allocator allocates an array of prefix_type (not Char) to grant the memory alignment.
-     * @details The returned length considere the place for the ending NUL.
-     * 
-     * @example Let len=6, sizeof(Char)=2, sizeof(prefix_type)=4
-     *    We need to reserve:
-     *      - 4-bytes for the counter (uint32_t)
-     *      - 4-bytes for the length (uint32_t)
-     *      - 6 x 2-bytes = 12-bytes for the string content
-     *      - 1 x 2-bytes = 2-bytes for the terminating NUL
-     *    Total to reserve = 22-bytes
-     *    Expresed in 4-bytes (uint32_t) units = 6 (upper rounding)
-     *    In this case there are 2 ending bytes acting as padding.
-     * 
-     * @param[in] len Length of the string (without ending NUL).
-     * 
-     * @return Length of the prefix_type array (in prefix_type sizeof units).
-     */
-    static size_type get_allocated_length(size_type len) noexcept
-    {
-        static_assert(sizeof(value_type) <= sizeof(prefix_type));
-
-        return 3 + (len * sizeof(value_type)) / sizeof(prefix_type);
-    }
-
-    /** 
-     * Allocate memory for the ref-counter + length + string + NUL.
-     * 
-     * @details We allocate prefix_types to grant memory alignment.
-     * 
-     * @param[in] len Length to reserve (of prefix_types).
-     * 
-     * @return A pointer to the allocated memory.
-     */
-    [[nodiscard]] 
-    static prefix_type * allocate(size_type len)
-    {
-        static_assert(sizeof(atomic_prefix_type) == sizeof(prefix_type));
-        static_assert(alignof(value_type) <= alignof(prefix_type));
-        static_assert(sizeof(value_type) <= sizeof(prefix_type));
-        assert(len > 0);
-
-        prefix_type *ptr = allocator_traits::allocate(m_allocator, len);
-        assert(reinterpret_cast<std::size_t>(ptr) % alignof(prefix_type) == 0);
-
-        return ptr;
-    }
-
-    //! Deallocates the memory allocated by the object.
-    static void deallocate(const_pointer str) noexcept
-    {
-        assert(str != nullptr);
-        assert(str != m_empty.str);
-
-        atomic_prefix_type *ptr = get_ptr_to_counter(str);
-        prefix_type len = *get_ptr_to_length(str);
-        size_type n = get_allocated_length(len);
-
-        ptr->~atomic_prefix_type();
-        allocator_traits::deallocate(m_allocator, reinterpret_cast<prefix_type *>(ptr), n);
-    }
-
-    /**
-     * Decrements the ref-counter.
-     * If no more references then deallocate the memory.
-     * The empty string is never deallocated.
-     * 
-     * @param[in] str Memory to release.
-     */
-    static void release(const_pointer str) noexcept
-    {
-        if (!str || str == m_empty.str)
-            return;
-
-        atomic_prefix_type *ptr = get_ptr_to_counter(str);
-        if (ptr[0].fetch_sub(1, std::memory_order_acq_rel) == 1)
-            deallocate(str);
-    }
-
-    //! Increment the reference counter (except for constants).
-    static void increment_ref_counter(const_pointer str) noexcept
-    {
-        atomic_prefix_type *ptr = get_ptr_to_counter(str);
-
-        if (ptr[0].load(std::memory_order_relaxed) > 0)
-            ptr[0].fetch_add(1, std::memory_order_relaxed);
-    }
-
-  public: // methods
+  public: // Methods
 
     /**
      * Constructs a default cstring (empty string).
@@ -269,6 +127,31 @@ class basic_cstring
      * @param[in] v The string_view with the content and length to copy.
      */
     basic_cstring(basic_cstring_view v) : basic_cstring(v.data(), v.size()) {}
+
+    /**
+     * Constructs a string with count copies of character c.
+     * 
+     * @param[in] count The number of copies of the character.
+     * @param[in] ch The character to copy.
+     */
+    basic_cstring(size_type count, Char ch)
+    {
+        if (count > max_size())
+            throw std::length_error("invalid cstring length");
+
+        if (count == 0) {
+            m_str = m_empty.str;
+        } else {
+            size_type n = get_allocated_length(count);
+            prefix_type *ptr = allocate(n);
+            std::atomic_init(reinterpret_cast<atomic_prefix_type*>(ptr), 1); // ref-counter = 1
+            ptr[1] = static_cast<prefix_type>(count); // length
+            pointer content = reinterpret_cast<pointer>(ptr + 2);
+            traits_type::assign(content, count, ch);
+            content[count] = value_type();
+            m_str = content;
+        }
+    }
 
     /**
      * Destructor.
@@ -527,6 +410,146 @@ class basic_cstring
         return basic_cstring_view(ptr1, static_cast<size_type>(ptr2 - ptr1));
     }
 
+  private: // Static members
+
+    struct empty_cstring_t { 
+        atomic_prefix_type counter{0};
+        prefix_type len{0};
+        value_type str[2] = {value_type(), value_type()};
+    };
+
+    static allocator_type m_allocator;
+    static constexpr empty_cstring_t m_empty{};
+
+  private: // Members
+
+    //! String content (NUL-terminated, prefix_type alignment).
+    const_pointer m_str = nullptr;
+
+  private: // Static methods
+
+    //! Sanitize a char array pointer avoiding nulls.
+    static constexpr const_pointer sanitize(const_pointer str) noexcept {
+        return ((str == nullptr || str[0] == value_type()) ? m_empty.str : str);
+    }
+
+    //! Return pointer to counter from pointer to string.
+    static constexpr atomic_prefix_type * get_ptr_to_counter(const_pointer str) noexcept
+    {
+        static_assert(sizeof(atomic_prefix_type) == sizeof(prefix_type));
+        static_assert(sizeof(value_type) <= sizeof(prefix_type));
+        assert(str != nullptr);
+
+        if (str == m_empty.str)
+            return const_cast<atomic_prefix_type *>(&m_empty.counter);
+
+        pointer ptr = const_cast<pointer>(str) - (2 * sizeof(prefix_type)) / sizeof(value_type);
+        return reinterpret_cast<atomic_prefix_type *>(ptr);
+    }
+
+    //! Return pointer to string length from pointer to string.
+    static constexpr prefix_type * get_ptr_to_length(const_pointer str) noexcept
+    {
+        static_assert(sizeof(value_type) <= sizeof(prefix_type));
+        assert(str != nullptr);
+
+        if (str == m_empty.str)
+            return const_cast<prefix_type *>(&m_empty.len);
+
+        pointer ptr = const_cast<pointer>(str) - (sizeof(prefix_type) / sizeof(value_type));
+        return reinterpret_cast<prefix_type *>(ptr);
+    }
+
+    /** 
+     * Returns the length of the prefix_type array to allocate (in prefix_type sizeof units).
+     * 
+     * @details Allocator allocates an array of prefix_type (not Char) to grant the memory alignment.
+     * @details The returned length considere the place for the ending NUL.
+     * 
+     * @example Let len=6, sizeof(Char)=2, sizeof(prefix_type)=4
+     *    We need to reserve:
+     *      - 4-bytes for the counter (uint32_t)
+     *      - 4-bytes for the length (uint32_t)
+     *      - 6 x 2-bytes = 12-bytes for the string content
+     *      - 1 x 2-bytes = 2-bytes for the terminating NUL
+     *    Total to reserve = 22-bytes
+     *    Expresed in 4-bytes (uint32_t) units = 6 (upper rounding)
+     *    In this case there are 2 ending bytes acting as padding.
+     * 
+     * @param[in] len Length of the string (without ending NUL).
+     * 
+     * @return Length of the prefix_type array (in prefix_type sizeof units).
+     */
+    static size_type get_allocated_length(size_type len) noexcept
+    {
+        static_assert(sizeof(value_type) <= sizeof(prefix_type));
+
+        return 3 + (len * sizeof(value_type)) / sizeof(prefix_type);
+    }
+
+    /** 
+     * Allocate memory for the ref-counter + length + string + NUL.
+     * 
+     * @details We allocate prefix_types to grant memory alignment.
+     * 
+     * @param[in] len Length to reserve (of prefix_types).
+     * 
+     * @return A pointer to the allocated memory.
+     */
+    [[nodiscard]] 
+    static prefix_type * allocate(size_type len)
+    {
+        static_assert(sizeof(atomic_prefix_type) == sizeof(prefix_type));
+        static_assert(alignof(value_type) <= alignof(prefix_type));
+        static_assert(sizeof(value_type) <= sizeof(prefix_type));
+        assert(len > 0);
+
+        prefix_type *ptr = allocator_traits::allocate(m_allocator, len);
+        assert(reinterpret_cast<std::size_t>(ptr) % alignof(prefix_type) == 0);
+
+        return ptr;
+    }
+
+    //! Deallocates the memory allocated by the object.
+    static void deallocate(const_pointer str) noexcept
+    {
+        assert(str != nullptr);
+        assert(str != m_empty.str);
+
+        atomic_prefix_type *ptr = get_ptr_to_counter(str);
+        prefix_type len = *get_ptr_to_length(str);
+        size_type n = get_allocated_length(len);
+
+        ptr->~atomic_prefix_type();
+        allocator_traits::deallocate(m_allocator, reinterpret_cast<prefix_type *>(ptr), n);
+    }
+
+    /**
+     * Decrements the ref-counter.
+     * If no more references then deallocate the memory.
+     * The empty string is never deallocated.
+     * 
+     * @param[in] str Memory to release.
+     */
+    static void release(const_pointer str) noexcept
+    {
+        if (!str || str == m_empty.str)
+            return;
+
+        atomic_prefix_type *ptr = get_ptr_to_counter(str);
+        if (ptr[0].fetch_sub(1, std::memory_order_acq_rel) == 1)
+            deallocate(str);
+    }
+
+    //! Increment the reference counter (except for constants).
+    static void increment_ref_counter(const_pointer str) noexcept
+    {
+        atomic_prefix_type *ptr = get_ptr_to_counter(str);
+
+        if (ptr[0].load(std::memory_order_relaxed) > 0)
+            ptr[0].fetch_add(1, std::memory_order_relaxed);
+    }
+
 }; // class basic_cstring
 
 //! Static variable declaration
@@ -661,7 +684,7 @@ struct basic_cstring_compare
     }
 };
 
-// templates incarnations
+// Template incarnations
 using cstring = basic_cstring<char>;
 using wcstring = basic_cstring<wchar_t> ;
 using cstring_compare = basic_cstring_compare<char>;

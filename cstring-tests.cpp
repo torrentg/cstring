@@ -116,6 +116,27 @@ TEST_CASE("cstring") {
     }
   }
 
+  SUBCASE("constructor (count, char)") {
+    {
+      cstring str(0, 'x');
+      CHECK(str.empty());
+      CHECK(str.size() == 0);
+      CHECK(str == "");
+    }
+    {
+      cstring str(5, 'x');
+      CHECK(str.size() == 5);
+      CHECK(str == "xxxxx");
+      CHECK(str[str.size()] == '\0');
+    }
+    {
+      cstring str(10, 0);
+      CHECK(str.size() == 10);
+      for (size_t i = 0; i <= str.size(); ++i)
+        CHECK(str[i] == 0);
+    }
+  }
+
   SUBCASE("assignment") {
     {
       cstring str1("abc");
